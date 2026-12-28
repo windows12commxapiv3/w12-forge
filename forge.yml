@@ -1,0 +1,366 @@
+name: W12 Forge v14.0 · Python 3.14 · 64-Bit EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      py_file:
+        description: 'Ruta del archivo .py a examinar y compilar'
+        required: true
+        type: string
+      out_name:
+        description: 'Nombre renombrado del .exe 64 bits (sin extension)'
+        required: true
+        type: string
+      archs:
+        description: 'Arquitecturas: x64 | x64,x86 | x86'
+        required: false
+        default: 'x64'
+        type: string
+      engine:
+        description: 'Motor: pyinstaller | nuitka'
+        required: false
+        default: 'pyinstaller'
+        type: string
+      noconsole:
+        description: 'Ocultar consola en Windows: true | false'
+        required: false
+        default: 'true'
+        type: string
+      onefile:
+        description: 'Empaquetar en un solo .exe: true | false'
+        required: false
+        default: 'true'
+        type: string
+      hidden:
+        description: 'Hidden imports separados por coma'
+        required: false
+        default: ''
+        type: string
+      pip_pkgs:
+        description: 'Paquetes pip adicionales separados por espacio o coma'
+        required: false
+        default: ''
+        type: string
+      add_data:
+        description: 'Archivos extra formato src;dst separados por |'
+        required: false
+        default: ''
+        type: string
+      icon_path:
+        description: 'Ruta opcional a archivo .ico en el repositorio'
+        required: false
+        default: ''
+        type: string
+      uac_admin:
+        description: 'Solicitar elevacion UAC Admin: true | false'
+        required: false
+        default: 'false'
+        type: string
+      pyver:
+        description: 'Version Python (3.14 recomendado para 64 bits)'
+        required: false
+        default: '3.14'
+        type: string
+      extra_args:
+        description: 'Argumentos adicionales para PyInstaller o Nuitka'
+        required: false
+        default: ''
+        type: string
+      make_release:
+        description: 'Publicar tambien como GitHub Release: true | false'
+        required: false
+        default: 'false'
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: forge-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preparar:
+    name: Puerta 1 · Examinar .py y preparar matriz
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.mk.outputs.matrix }}
+      src_sha256: ${{ steps.verify.outputs.src_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - id: verify
+        name: Validar sintaxis AST, codificacion y secretos
+        shell: bash
+        env:
+          SRC_PY: ${{ inputs.py_file }}
+        run: |
+          python - <<'PY'
+          import ast, hashlib, os, re, sys
+
+          p = os.environ["SRC_PY"]
+          if not os.path.exists(p):
+              print(f"::error::No existe el archivo fuente: {p}")
+              sys.exit(1)
+
+          raw = open(p, "r", encoding="utf-8-sig").read()
+          ast.parse(raw, filename=p)
+
+          patrones = [
+              r"gh[pousr]_[A-Za-z0-9]{36,}",
+              r"github_pat_[A-Za-z0-9_]{40,}",
+              r"AKIA[0-9A-Z]{16}",
+              r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+              r"AIza[0-9A-Za-z\-_]{35}",
+          ]
+          if any(re.search(x, raw) for x in patrones):
+              print("::error::Se detectaron secretos sin redactar en el fuente")
+              sys.exit(1)
+
+          digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("src_sha256=" + digest + "\n")
+          print("Examen OK · sha256=" + digest)
+          PY
+      - id: mk
+        name: Construir matriz 64-bit (Python 3.14) y compatibilidad x86
+        shell: bash
+        env:
+          ARCHS: ${{ inputs.archs }}
+          PYVER: ${{ inputs.pyver }}
+        run: |
+          python - <<'PY'
+          import json, os
+
+          req = [x.strip().lower() for x in os.environ.get("ARCHS", "x64").split(",") if x.strip()]
+          pyver = os.environ.get("PYVER", "3.14").strip() or "3.14"
+          try:
+              major_minor = tuple(map(int, pyver.split(".")[:2]))
+          except Exception:
+              major_minor = (3, 14)
+              pyver = "3.14"
+
+          items = []
+          seen = set()
+          for arch in (req or ["x64"]):
+              if arch not in ("x64", "x86") or arch in seen:
+                  continue
+              seen.add(arch)
+              # Python 3.12+ no tiene instalador oficial x86; usa 3.11 automaticamente para x86
+              if arch == "x86" and major_minor > (3, 11):
+                  items.append({"arch": "x86", "pyver": "3.11"})
+              else:
+                  items.append({"arch": arch, "pyver": pyver})
+
+          if not items:
+              items = [{"arch": "x64", "pyver": "3.14"}]
+          matrix_val = json.dumps({"include": items})
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("matrix=" + matrix_val + "\n")
+          print("Matriz generada:", matrix_val)
+          PY
+
+  forjar:
+    name: Puerta 2 · Compilar ${{ matrix.arch }} (Py ${{ matrix.pyver }})
+    needs: preparar
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.preparar.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.pyver }}
+          architecture: ${{ matrix.arch }}
+      - name: Instalar motor y dependencias detectadas
+        shell: pwsh
+        env:
+          ENGINE: ${{ inputs.engine }}
+          PIP_PKGS: ${{ inputs.pip_pkgs }}
+        run: |
+          python --version
+          python -c "import platform; print('ARCH:', platform.architecture(), 'MACHINE:', platform.machine())"
+          python -m pip install --upgrade pip wheel setuptools
+          if ($env:ENGINE -eq 'nuitka') {
+            python -m pip install nuitka ordered-set zstandard
+          } else {
+            python -m pip install pyinstaller
+          }
+          if ($env:PIP_PKGS -and $env:PIP_PKGS.Trim().Length -gt 0) {
+            $pkgs = $env:PIP_PKGS -split '[,;\s]+' | Where-Object { $_ -and $_.Trim().Length -gt 0 } | Select-Object -Unique
+            if ($pkgs.Count -gt 0) {
+              Write-Host "Instalando paquetes pip detectados: $($pkgs -join ' ')"
+              python -m pip install --no-input @pkgs
+            }
+          }
+          if (Test-Path requirements.txt) {
+            python -m pip install --no-input -r requirements.txt
+          }
+      - name: Compilar y renombrar .exe (${{ matrix.arch }})
+        shell: pwsh
+        env:
+          SRC_PY: ${{ inputs.py_file }}
+          OUT_NAME: ${{ inputs.out_name }}
+          ARCH: ${{ matrix.arch }}
+          ENGINE: ${{ inputs.engine }}
+          NOCONSOLE: ${{ inputs.noconsole }}
+          ONEFILE: ${{ inputs.onefile }}
+          HIDDEN: ${{ inputs.hidden }}
+          ADD_DATA: ${{ inputs.add_data }}
+          ICON_PATH: ${{ inputs.icon_path }}
+          UAC_ADMIN: ${{ inputs.uac_admin }}
+          EXTRA_ARGS: ${{ inputs.extra_args }}
+        run: |
+          New-Item -ItemType Directory -Force -Path ./out | Out-Null
+          $suffix = if ($env:ARCH -eq 'x64') { '64bits' } else { '32bits' }
+          $finalName = if ($env:OUT_NAME -match "($suffix|64bits|x64|32bits|x86)$") { $env:OUT_NAME } else { "$($env:OUT_NAME)_$suffix" }
+          Write-Host "Compilando $env:SRC_PY -> $finalName.exe ($env:ENGINE · $env:ARCH)"
+
+          $hidList = @()
+          foreach ($h in ($env:HIDDEN -split '[,;\s]+')) {
+            if ($h.Trim().Length -gt 0) { $hidList += $h.Trim() }
+          }
+          $dataList = @()
+          foreach ($d in ($env:ADD_DATA -split '\|')) {
+            if ($d.Trim().Length -gt 0) { $dataList += $d.Trim() }
+          }
+          $extraList = @()
+          foreach ($e in ($env:EXTRA_ARGS -split '\s+')) {
+            if ($e.Trim().Length -gt 0) { $extraList += $e.Trim() }
+          }
+
+          if ($env:ENGINE -eq 'nuitka') {
+            $pyArgs = @('--assume-yes-for-downloads')
+            if ($env:ONEFILE -eq 'true') { $pyArgs += '--onefile' } else { $pyArgs += '--standalone' }
+            if ($env:NOCONSOLE -eq 'true') { $pyArgs += '--windows-console-mode=disable' } else { $pyArgs += '--windows-console-mode=force' }
+            if ($hidList -contains 'tkinter' -or $hidList -contains 'customtkinter') { $pyArgs += '--enable-plugin=tkinter' }
+            if ($env:UAC_ADMIN -eq 'true') { $pyArgs += '--windows-uac-admin' }
+            if ($env:ICON_PATH -and (Test-Path $env:ICON_PATH)) { $pyArgs += "--windows-icon-from-ico=$($env:ICON_PATH)" }
+            foreach ($h in $hidList) { $pyArgs += "--include-module=$h" }
+            $pyArgs += $extraList
+            $pyArgs += "--output-dir=./out"
+            $pyArgs += "--output-filename=$finalName.exe"
+            $pyArgs += $env:SRC_PY
+            python -m nuitka @pyArgs
+          } else {
+            $pyArgs = @('--clean', '--noconfirm', '--distpath', './out', '--workpath', './build_tmp', '--specpath', './build_tmp', '--name', $finalName)
+            if ($env:ONEFILE -eq 'true') { $pyArgs += '--onefile' } else { $pyArgs += '--onedir' }
+            if ($env:NOCONSOLE -eq 'true') { $pyArgs += '--noconsole' }
+            if ($env:UAC_ADMIN -eq 'true') { $pyArgs += '--uac-admin' }
+            if ($env:ICON_PATH -and (Test-Path $env:ICON_PATH)) { $pyArgs += @('--icon', $env:ICON_PATH) }
+            foreach ($h in $hidList) { $pyArgs += @('--hidden-import', $h) }
+            foreach ($d in $dataList) { $pyArgs += @('--add-data', $d) }
+            if ($hidList -contains 'customtkinter') { $pyArgs += @('--collect-data', 'customtkinter') }
+            $pyArgs += $extraList
+            $pyArgs += $env:SRC_PY
+            python -m PyInstaller @pyArgs
+          }
+
+          $built = Get-ChildItem ./out -Filter *.exe | Select-Object -First 1
+          if (-not $built) { throw "No se encontro ningun .exe generado en ./out" }
+          $targetPath = Join-Path ./out "$finalName.exe"
+          if ($built.FullName -ne $targetPath) {
+            Move-Item -Force $built.FullName $targetPath
+          }
+          Write-Host "Ejecutable renombrado listo: $targetPath"
+
+      - name: Puerta 3 · Verificacion binaria MZ / PE / 64-bit (0x8664) / SHA-256
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+          PYVER: ${{ matrix.pyver }}
+          ENGINE: ${{ inputs.engine }}
+        run: |
+          $exe = Get-ChildItem ./out -Filter *.exe | Select-Object -First 1
+          if (-not $exe) { throw "No se genero ejecutable .exe" }
+          $fs = [System.IO.File]::OpenRead($exe.FullName)
+          $b = New-Object byte[] 1024
+          $fs.Read($b, 0, 1024) | Out-Null
+          $fs.Close()
+          if ($b[0] -ne 0x4D -or $b[1] -ne 0x5A) { throw "Cabecera MZ invalida" }
+          $off = [BitConverter]::ToInt32($b, 0x3C)
+          $fs = [System.IO.File]::OpenRead($exe.FullName)
+          $pe = New-Object byte[] ($off + 26)
+          $fs.Read($pe, 0, $pe.Length) | Out-Null
+          $fs.Close()
+          if ([BitConverter]::ToInt32($pe, $off) -ne 0x4550) { throw "Firma PE invalida" }
+          $machine = [BitConverter]::ToUInt16($pe, $off + 4)
+          $want = if ($env:ARCH -eq 'x86') { 0x014c } else { 0x8664 }
+          if ($machine -ne $want) { throw ("Arquitectura incorrecta: 0x{0:x4} esperado 0x{1:x4}" -f $machine, $want) }
+          $sha = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          $meta = @{
+            name    = $exe.Name
+            arch    = $env:ARCH
+            bits    = if ($env:ARCH -eq 'x64') { 64 } else { 32 }
+            python  = $env:PYVER
+            engine  = $env:ENGINE
+            bytes   = $exe.Length
+            machine = ('0x{0:x4}' -f $machine)
+            sha256  = $sha
+            built   = (Get-Date).ToUniversalTime().ToString("o")
+          }
+          $meta | ConvertTo-Json | Set-Content -Encoding UTF8 ./out/build_info_${env:ARCH}.json
+          Write-Host "VERIFICADO 64-BIT PE · $($exe.Name) · SHA-256=$sha"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.out_name }}_${{ matrix.arch }}
+          path: ./out/
+          retention-days: 7
+          if-no-files-found: error
+
+  publicar_release:
+    name: Publicar Release 64 bits (opcional)
+    needs: forjar
+    if: ${{ inputs.make_release == 'true' && needs.forjar.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ./release_assets
+      - name: Crear GitHub Release con el .exe renombrado
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OUT_NAME: ${{ inputs.out_name }}
+        run: |
+          TAG="exe-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" -R "${{ github.repository }}" \
+            --title "W12 Forge 64-bit · $OUT_NAME ($TAG)" \
+            --notes "Compilado automaticamente en GitHub Actions (Python 3.14 · 64 bits) por W12 Forge v14.0." \
+            ./release_assets/**/*.exe ./release_assets/**/*.json || true
+
+  limpiar:
+    name: Puerta 4 · Auto-nuke 404 (Zero-Trace)
+    needs: [forjar, publicar_release]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          B: ${{ github.ref_name }}
+        run: |
+          case "$B" in
+            forge-*)
+              gh api -R "$REPO" -X DELETE "repos/$REPO/git/refs/heads/$B" || true
+              if gh api -R "$REPO" "repos/$REPO/git/refs/heads/$B" >/dev/null 2>&1; then
+                echo "::warning::La rama $B no se pudo eliminar automaticamente"
+              else
+                echo "Zero-trace confirmado (404): rama $B eliminada."
+              fi
+              ;;
+            *)
+              echo "Rama base ($B) conservada intacta."
+              ;;
+          esac

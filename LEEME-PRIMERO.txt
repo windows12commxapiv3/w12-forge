@@ -1,0 +1,71 @@
+========================================================================
+  W12 FORGE v14.0 · PYTHON 3.14 · 64-BIT EXE · windows12commxapiv3/w12-forge
+  WINDOWS12.COM.MX
+========================================================================
+
+Sitio Netlify : https://w12-forge.netlify.app
+Repositorio   : https://github.com/windows12commxapiv3/w12-forge
+Python default: 3.14 (64 bits · Windows Server runner windows-latest)
+Salida .exe   : {stem}EXE_64bits.exe (verificado MZ + PE 0x8664 + SHA-256)
+
+ESTRUCTURA DEL KIT (8 ARCHIVOS)
+windows12commxapiv3/w12-forge/
+├── index.html                  app v14.0 · núcleo + IA + perfiles + masivo
+├── netlify.toml                cabeceras · CSP · skip_processing
+├── LEEME-PRIMERO.txt           guía rápida actualizada
+├── forge.yml                   respaldo en raíz (Python 3.14 · 64-bit)
+├── .github/workflows/
+│   └── forge.yml               workflow activo GitHub Actions
+├── netlify/functions/
+│   └── gh-bridge.js            examen .py + OAuth Web + orquestador
+├── scripts/
+│   └── check.mjs               verificación automática Node 20
+└── tools/
+    └── w12_converter_pro.py    conversor local Python 3.14 64-bit
+
+COMO FUNCIONA EL FLUJO COMPLETO
+  1. Tu subes o arrastras uno o varios .py (o un .zip con .py) en la web.
+  2. Netlify (/api/gh?action=inspect) y el nucleo W12 Core examinan el .py:
+     sintaxis, compatibilidad Python 3.14, dependencias pip, secretos e IA.
+  3. Se crea una rama efimera forge-<id> en GitHub y se dispara forge.yml.
+  4. GitHub Actions (windows-latest + Python 3.14 x64) instala PyInstaller
+     o Nuitka + los paquetes pip detectados, compila y renombra el binario
+     como <nombre>EXE_64bits.exe.
+  5. Puerta 3 verifica cabecera MZ, firma PE, Machine 0x8664 (64 bits) y
+     SHA-256, y devuelve el .exe en el artefacto (o GitHub Release).
+  6. Puerta 4 elimina la rama efimera forge-* y confirma HTTP 404.
+
+GUIA WEB PASO A PASO · GITHUB + NETLIFY
+  A) GITHUB (REPO Y PERMISOS):
+     1. Crea el repo w12-forge marcando "Add a README file".
+     2. Sube los 8 archivos del ZIP (o pulsa DEPOSITAR EN MI REPO).
+     3. Verifica que exista .github/workflows/forge.yml. Si falta, pulsa
+        PROMOVER forge.yml en la pestana Kit.
+     4. Abre Settings -> Actions -> General -> Workflow permissions ->
+        marca "Read and write permissions" -> Save.
+     5. Crea tu token:
+        - Fine-grained (recomendado): Contents (RW), Actions (RW),
+          Workflows (RW), Metadata (RO).
+        - O Classic PAT: scopes repo + workflow.
+
+  B) NETLIFY (EXAMEN .PY + HOSTING + CONEXION WEB):
+     1. Entra a https://app.netlify.com -> Add new site -> Import project.
+     2. Selecciona windows12commxapiv3/w12-forge.
+     3. Build command: vacio. Publish directory: . (un punto).
+     4. Site configuration -> Change site name -> w12-forge.
+     5. (Opcional para conectar via web sin pegar PAT) Crea una OAuth App
+        en https://github.com/settings/developers:
+        Homepage URL : https://w12-forge.netlify.app
+        Callback URL : https://w12-forge.netlify.app/api/gh
+        Marca "Enable Device Flow" y copia Client ID en Netlify ->
+        Site configuration -> Environment variables -> GH_CLIENT_ID.
+     6. Deploys -> Trigger deploy -> Clear cache and deploy site.
+
+  C) PERFILES PORTABLES Y CONVERSIONES MASIVAS:
+     1. En la pestana Perfiles edita todas tus cuentas GitHub y opciones.
+     2. Pulsa "Descargar configuracion (.json)" o "Cifrado (.enc.json)".
+     3. En cualquier sesion nueva, pulsa "Subir perfil" para restaurar
+        tus cuentas y configuraciones y lanzar conversiones masivas.
+
+COMANDO DE VERIFICACION AUTOMATICA
+  node scripts/check.mjs https://w12-forge.netlify.app windows12commxapiv3/w12-forge

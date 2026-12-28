@@ -1,0 +1,152 @@
+name: W12 Forge v12
+
+on:
+  workflow_dispatch:
+    inputs:
+      py_file:   { description: 'Archivo .py',          required: true,  type: string }
+      out_name:  { description: 'Nombre base del exe',  required: true,  type: string }
+      archs:     { description: 'x86,x64 | x64 | x86',  required: false, default: 'x86,x64',     type: string }
+      engine:    { description: 'pyinstaller | nuitka', required: false, default: 'pyinstaller', type: string }
+      noconsole: { description: 'true | false',         required: false, default: 'true',        type: string }
+      hidden:    { description: 'hidden imports csv',   required: false, default: '',            type: string }
+      pyver:     { description: 'Python (x86 <= 3.11)', required: false, default: '3.11',        type: string }
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: forge-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preparar:
+    name: Puerta 1 · revisar el fuente
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.mk.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ github.ref }}', fetch-depth: 1 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Sintaxis y secretos (no ejecuta tu codigo)
+        shell: bash
+        env:
+          SRC: ${{ inputs.py_file }}
+        run: |
+          python - <<'PY'
+          import ast, os, re, sys, hashlib
+          p = os.environ['SRC']
+          if not os.path.exists(p):
+              print('::error::No existe ' + p); sys.exit(1)
+          s = open(p, encoding='utf-8').read()
+          ast.parse(s)
+          patrones = [r'gh[pousr]_[A-Za-z0-9]{36,}', r'AKIA[0-9A-Z]{16}',
+                      r'-----BEGIN [A-Z ]*PRIVATE KEY-----', r'AIza[0-9A-Za-z\-_]{35}']
+          if any(re.search(x, s) for x in patrones):
+              print('::error::Secretos en el fuente'); sys.exit(1)
+          print('sha256', hashlib.sha256(s.encode()).hexdigest())
+          PY
+      - id: mk
+        shell: bash
+        env:
+          A: ${{ inputs.archs }}
+          P: ${{ inputs.pyver }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          a = [x.strip() for x in os.environ['A'].split(',') if x.strip()]
+          if 'x86' in a and tuple(map(int, os.environ['P'].split('.')[:2])) > (3, 11):
+              a = [x for x in a if x != 'x86']
+          print('matrix=' + json.dumps({'arch': a or ['x64']}))
+          PY
+
+  forjar:
+    name: Puerta 2 · forjar ${{ matrix.arch }}
+    needs: preparar
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.preparar.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ github.ref }}', fetch-depth: 1 }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.pyver }}
+          architecture: ${{ matrix.arch }}
+      - name: Motor y dependencias
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          if ('${{ inputs.engine }}' -eq 'nuitka') { pip install nuitka ordered-set zstandard }
+          else { pip install pyinstaller }
+          if (Test-Path requirements.txt) { pip install -r requirements.txt }
+      - name: Compilar
+        shell: pwsh
+        run: |
+          $name = "${{ inputs.out_name }}_${{ matrix.arch }}"
+          New-Item -ItemType Directory -Force -Path ./out | Out-Null
+          $hid = @()
+          foreach ($h in '${{ inputs.hidden }}'.Split(',')) {
+            if ($h.Trim()) { $hid += @('--hidden-import', $h.Trim()) }
+          }
+          if ('${{ inputs.engine }}' -eq 'nuitka') {
+            $con = if ('${{ inputs.noconsole }}' -eq 'true') { '--windows-console-mode=disable' } else { '--windows-console-mode=force' }
+            python -m nuitka --onefile --assume-yes-for-downloads $con --output-dir=./out --output-filename="$name.exe" "${{ inputs.py_file }}"
+          } else {
+            $f = @('--onefile','--clean','--noconfirm','--distpath','./out','--workpath','./build','--specpath','./build','--name',$name)
+            if ('${{ inputs.noconsole }}' -eq 'true') { $f += '--noconsole' }
+            $f += $hid
+            $f += "${{ inputs.py_file }}"
+            python -m PyInstaller @f
+          }
+      - name: Puerta 3 · MZ / PE / Machine / SHA-256
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem ./out -Filter *.exe -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "No se genero ejecutable" }
+          $fs = [System.IO.File]::OpenRead($exe.FullName); $b = New-Object byte[] 1024
+          $fs.Read($b,0,1024) | Out-Null; $fs.Close()
+          if ($b[0] -ne 0x4D -or $b[1] -ne 0x5A) { throw "Cabecera MZ invalida" }
+          $off = [BitConverter]::ToInt32($b,0x3C)
+          $fs = [System.IO.File]::OpenRead($exe.FullName); $pe = New-Object byte[] ($off+6)
+          $fs.Read($pe,0,$pe.Length) | Out-Null; $fs.Close()
+          if ([BitConverter]::ToInt32($pe,$off) -ne 0x4550) { throw "Firma PE invalida" }
+          $m = [BitConverter]::ToUInt16($pe,$off+4)
+          $want = if ('${{ matrix.arch }}' -eq 'x86') { 0x014c } else { 0x8664 }
+          if ($m -ne $want) { throw "Arquitectura incorrecta" }
+          $h = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          @{ name=$exe.Name; arch='${{ matrix.arch }}'; bytes=$exe.Length; sha256=$h; machine=('0x{0:x4}' -f $m) } |
+            ConvertTo-Json | Set-Content ./out/info_${{ matrix.arch }}.json
+          Write-Host "EXE correcto · $h"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.out_name }}_${{ matrix.arch }}
+          path: |
+            ./out/*.exe
+            ./out/info_*.json
+          retention-days: 1
+          if-no-files-found: error
+
+  limpiar:
+    name: Puerta 4 · auto-nuke
+    needs: forjar
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          B="${{ github.ref_name }}"
+          case "$B" in
+            forge-*)
+              gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/$B" || true
+              if gh api "repos/${{ github.repository }}/git/refs/heads/$B" >/dev/null 2>&1; then
+                echo "::error::La rama sobrevivio"; exit 1
+              fi
+              echo "Zero-trace: $B eliminada.";;
+            *) echo "Rama normal.";;
+          esac

@@ -1,0 +1,53 @@
+[build]
+  publish   = "."
+  functions = "netlify/functions"
+  command   = "echo 'W12 Forge v12: sitio estatico'"
+
+[build.environment]
+  NODE_VERSION = "20"
+
+# CRITICO: el minificado de Netlify destruye la sangría del Python de ejemplo
+# y de los bloques text/plain que portan el núcleo y las plantillas.
+[build.processing]
+  skip_processing = true
+
+[functions]
+  node_bundler = "esbuild"
+
+[dev]
+  port      = 8888
+  publish   = "."
+  functions = "netlify/functions"
+  framework = "#static"
+
+[[redirects]]
+  from   = "/api/gh"
+  to     = "/.netlify/functions/gh-bridge"
+  status = 200
+
+[[redirects]]
+  from   = "/*"
+  to     = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options            = "DENY"
+    X-Content-Type-Options     = "nosniff"
+    Referrer-Policy            = "no-referrer"
+    Strict-Transport-Security  = "max-age=31536000; includeSubDomains"
+    Cross-Origin-Opener-Policy = "same-origin-allow-popups"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+    Content-Security-Policy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://avatars.githubusercontent.com; connect-src 'self' https://api.github.com https://github.com https://*.github.com https://*.githubusercontent.com https://*.blob.core.windows.net https://github.com; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/api/gh"
+  [headers.values]
+    Cache-Control = "no-store, private"
+    X-Robots-Tag  = "noindex"

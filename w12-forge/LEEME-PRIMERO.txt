@@ -1,0 +1,62 @@
+# W12 FORGE v12 · tu-usuario/w12-forge
+
+Sitio: https://w12-forge.netlify.app
+Repo:  https://github.com/tu-usuario/w12-forge
+
+ESTRUCTURA
+tu-usuario/w12-forge/
+├── index.html                  app · núcleo + IA · portador
+├── netlify.toml                cabeceras · CSP · skip_processing
+├── LEEME-PRIMERO.txt           instrucciones
+├── forge.yml                   respaldo en la raíz
+├── .github/workflows/
+│   └── forge.yml               el que Actions ejecuta
+├── netlify/functions/
+│   └── gh-bridge.js            puente Netlify ↔ GitHub
+└── scripts/
+    └── check.mjs               verificación
+
+UN SOLO REPO, DOS PLATAFORMAS
+  Netlify publica la web desde aqui.
+  GitHub Actions compila los .exe aqui dentro.
+  El navegador habla directo con la API de GitHub: Netlify nunca ve
+  tu token ni tu codigo. La funcion gh-bridge.js solo existe porque
+  github.com no envia CORS para el Device Flow.
+
+GITHUB · 7 PASOS
+1. Crea w12-forge con la casilla "Add a README file" (sin README no hay rama main).
+2. Sube el contenido del ZIP a la raiz: Add file -> Upload files.
+   Arrastra TODAS las carpetas, incluido .github y netlify.
+3. Verifica .github/workflows/forge.yml. Si no se subio la carpeta oculta,
+   usa forge.yml de la raiz: Create new file con ese nombre exacto y pegalo.
+   (O abre la web y pulsa PROMOVER forge.yml: lo hace por ti.)
+4. Settings -> Actions -> General -> Workflow permissions -> Read and write.
+5. Token: https://github.com/settings/tokens/new?scopes=repo,workflow
+   Nota W12 Forge · 7 dias · marca repo y workflow.
+6. (Opcional) OAuth App: Homepage https://w12-forge.netlify.app · Callback https://w12-forge.netlify.app/api/gh
+   Marca "Enable Device Flow" y copia el Client ID.
+7. Actions -> W12 Forge v12 -> Run workflow para probar el motor.
+
+NETLIFY · 6 PASOS
+1. app.netlify.com -> Add new site -> Import an existing project.
+2. Elige tu-usuario/w12-forge.
+3. Build command: vacio. Publish directory: . (un punto)
+4. Site configuration -> Change site name -> w12-forge
+5. Environment variables: GH_CLIENT_ID (solo si usas OAuth).
+6. Deploys -> Trigger deploy -> Clear cache and deploy site.
+
+ASISTENTE IA
+Analisis estatico LOCAL, sin llamadas externas: clasifica imports, sugiere
+hidden-imports, estima tamano y tiempo, recomienda motor y consola, y ofrece
+parches aplicables (freeze_support, resource_path). Tu codigo no sale del
+navegador. Los hidden-imports sugeridos viajan al workflow como --hidden-import.
+
+COMPROBAR
+    node scripts/check.mjs https://w12-forge.netlify.app tu-usuario/w12-forge
+
+LIMITES REALES
+· Python 3.12+ no tiene instalador de 32 bits: x86 exige 3.11 o menor.
+· Repo privado: minutos de Windows x2. Publico: gratis, .py visible ~1 min.
+· Los artefactos caducan a las 24 horas.
+· El sandbox NO produce binarios PE: genera ZIP reales con reporte y SHA-256,
+  marcados como simulados sin ambiguedad.
